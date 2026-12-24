@@ -51,6 +51,17 @@ It serves its hierarchy on
 .BR /n/llm ),
 issuing requests to the OpenRouter chat completions API
 .RB ( https://openrouter.ai/api/v1/chat/completions ).
+When the kernel TLS 1.3 device
+.RB ( #T )
+is available, HTTPS requests are made natively via
+.IR mhttp (2);
+otherwise
+.I llmfs
+falls back automatically to invoking host
+.B /usr/bin/curl
+through
+.IR cmd (3)
+.RB ( #C/cmd ).
 The
 .B -D
 option enables Styx server tracing.
@@ -118,6 +129,9 @@ Limit the number of tokens to generate.
 .TP
 .BI "seed " n
 Sampling seed.
+.TP
+.BI "mode " m
+Accepted and ignored for compatibility with local inference servers.
 .TP
 .BI "model " name
 Override the model for this connection.
@@ -293,10 +307,19 @@ file gives the current connection state:
 .BR Idle ", " Prompting ", " Generating ", or " Done .
 The read-only
 .B info
-file gives basic metadata about the default model
-(includes
-.B context_length
-which is the size of the model's input window).
+file gives metadata fetched at startup from
+.B /api/v1/models
+for the default model, including
+.BR model ,
+.BR name ,
+.BR context_length ,
+.BR max_completion_tokens ,
+.BR is_moderated ,
+.BR pricing_prompt ,
+.BR pricing_completion ,
+.BR modality ,
+and
+.BR tokenizer .
 .SH TOOLS FORMAT
 The
 .B tools
@@ -360,9 +383,14 @@ is
 .BR stop .
 .SH SOURCE
 .B llmfs.b
-.SH SEE ALSO
+.SH "SEE ALSO"
+.IR agent (1),
+.IR claw (1),
+.IR voice (1),
 .IR styxservers (2),
-.IR mhttp (2)
+.IR mhttp (2),
+.IR cmd (3),
+.IR registry (4)
 .SH DIAGNOSTICS
 A
 .B write
