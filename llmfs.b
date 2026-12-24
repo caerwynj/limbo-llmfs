@@ -142,7 +142,7 @@ PendingRead: adt {
 conns:		array of ref LlmConn;
 next_conn_id :=	1;
 pathgen :=	0;
-default_model :=	"openai/gpt-4.1-nano";
+default_model :=	"google/gemini-4-neon";
 hastls :=		0;
 apikey:		string;
 apich:		chan of ref ApiResult;
