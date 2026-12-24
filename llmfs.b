@@ -143,6 +143,7 @@ conns:		array of ref LlmConn;
 next_conn_id :=	1;
 pathgen :=	0;
 default_model :=	"openai/gpt-4.1-nano";
+hastls :=		0;
 apikey:		string;
 apich:		chan of ref ApiResult;
 user:		string;
@@ -192,7 +193,9 @@ init(nil: ref Draw->Context, args: list of string)
 	http->init(bufio);
 	json->init(bufio);
 
-	sys->bind("#T", "/dev", Sys->MAFTER);
+	hastls = (sys->bind("#T", "/dev", Sys->MAFTER) >= 0);
+	if(!hastls && sys->stat("/cmd/clone").t0 < 0)
+		sys->bind("#C", "/", Sys->MBEFORE);
 
 	arg := load Arg Arg->PATH;
 	if(arg == nil) nomod(Arg->PATH);
@@ -1289,27 +1292,36 @@ fetchmodelinfo(model: string): string
 {
 	fallback := sprint("model: %s\n", model);
 
-	(url, uerr) := Url.unpack("https://openrouter.ai/api/v1/models");
-	if(uerr != nil) {
-		sys->fprint(sys->fildes(2), "llmfs: models url: %s\n", uerr);
-		return fallback;
-	}
-
-	hdrs: list of (string, string);
-	if(apikey != nil)
-		hdrs = ("Authorization", "Bearer " + apikey) :: hdrs;
-	hdrs = ("Accept", "application/json") :: hdrs;
-
-	(nil, nil, rfd, gerr) := http->get(url, Hdrs.new(hdrs));
-	if(gerr != nil) {
-		sys->fprint(sys->fildes(2), "llmfs: models get: %s\n", gerr);
-		return fallback;
-	}
-
-	rbuf := array[65536] of byte;
 	result := "";
-	while((n := sys->read(rfd, rbuf, len rbuf)) > 0)
-		result += string rbuf[:n];
+	if(hastls) {
+		(url, uerr) := Url.unpack("https://openrouter.ai/api/v1/models");
+		if(uerr != nil) {
+			sys->fprint(sys->fildes(2), "llmfs: models url: %s\n", uerr);
+			return fallback;
+		}
+
+		hdrs: list of (string, string);
+		if(apikey != nil)
+			hdrs = ("Authorization", "Bearer " + apikey) :: hdrs;
+		hdrs = ("Accept", "application/json") :: hdrs;
+
+		(nil, nil, rfd, gerr) := http->get(url, Hdrs.new(hdrs));
+		if(gerr != nil) {
+			sys->fprint(sys->fildes(2), "llmfs: models get: %s\n", gerr);
+			return fallback;
+		}
+
+		rbuf := array[65536] of byte;
+		while((n := sys->read(rfd, rbuf, len rbuf)) > 0)
+			result += string rbuf[:n];
+	} else {
+		(res, cerr) := curlhttps("GET", "https://openrouter.ai/api/v1/models", nil);
+		if(cerr != nil) {
+			sys->fprint(sys->fildes(2), "llmfs: models curl: %s\n", cerr);
+			return fallback;
+		}
+		result = res;
+	}
 
 	rbio := bufio->sopen(result);
 	(jv, jerr) := json->readjson(rbio);
@@ -1502,63 +1514,72 @@ apicall(snap: ref Snap)
 	body := array of byte reqjson.text();
 
 	# HTTP POST
-	(url, uerr) := Url.unpack("https://openrouter.ai/api/v1/chat/completions");
-	if(uerr != nil) {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", "bad url: " + uerr);
-		return;
-	}
-
-	hdrs: list of (string, string);
-	hdrs = ("Authorization", "Bearer " + apikey) :: hdrs;
-	hdrs = ("Content-Type", "application/json") :: hdrs;
-
-	req := Req.mk(Http->POST, url, Http->HTTP_11, Hdrs.new(hdrs));
-	req.body = body;
-
-	(fd, derr) := req.dial();
-	if(derr != nil) {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", "dial: " + derr);
-		return;
-	}
-
-	werr := req.write(fd);
-	if(werr != nil) {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", "write: " + werr);
-		return;
-	}
-
-	bio := bufio->fopen(fd, Bufio->OREAD);
-	if(bio == nil) {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", sprint("bufio fopen: %r"));
-		return;
-	}
-
-	(resp, rerr) := Resp.read(bio);
-	if(rerr != nil) {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", "read resp: " + rerr);
-		return;
-	}
-
-	if(resp.st[0] != '2') {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", sprint("http %s: %s", resp.st, resp.stmsg));
-		return;
-	}
-
-	if(!resp.hasbody(Http->POST)) {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", "no response body");
-		return;
-	}
-
-	(rfd, berr) := resp.body(bio);
-	if(berr != nil) {
-		apich <-= ref ApiResult(connx, snap.mode, "", "", "", "body: " + berr);
-		return;
-	}
-
-	rbuf := array[65536] of byte;
 	result := "";
-	while((n := sys->read(rfd, rbuf, len rbuf)) > 0)
-		result += string rbuf[:n];
+	if(hastls) {
+		(url, uerr) := Url.unpack("https://openrouter.ai/api/v1/chat/completions");
+		if(uerr != nil) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", "bad url: " + uerr);
+			return;
+		}
+
+		hdrs: list of (string, string);
+		hdrs = ("Authorization", "Bearer " + apikey) :: hdrs;
+		hdrs = ("Content-Type", "application/json") :: hdrs;
+
+		req := Req.mk(Http->POST, url, Http->HTTP_11, Hdrs.new(hdrs));
+		req.body = body;
+
+		(fd, derr) := req.dial();
+		if(derr != nil) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", "dial: " + derr);
+			return;
+		}
+
+		werr := req.write(fd);
+		if(werr != nil) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", "write: " + werr);
+			return;
+		}
+
+		bio := bufio->fopen(fd, Bufio->OREAD);
+		if(bio == nil) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", sprint("bufio fopen: %r"));
+			return;
+		}
+
+		(resp, rerr) := Resp.read(bio);
+		if(rerr != nil) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", "read resp: " + rerr);
+			return;
+		}
+
+		if(resp.st[0] != '2') {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", sprint("http %s: %s", resp.st, resp.stmsg));
+			return;
+		}
+
+		if(!resp.hasbody(Http->POST)) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", "no response body");
+			return;
+		}
+
+		(rfd, berr) := resp.body(bio);
+		if(berr != nil) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", "body: " + berr);
+			return;
+		}
+
+		rbuf := array[65536] of byte;
+		while((n := sys->read(rfd, rbuf, len rbuf)) > 0)
+			result += string rbuf[:n];
+	} else {
+		(res, cerr) := curlhttps("POST", "https://openrouter.ai/api/v1/chat/completions", body);
+		if(cerr != nil) {
+			apich <-= ref ApiResult(connx, snap.mode, "", "", "", "curl: " + cerr);
+			return;
+		}
+		result = res;
+	}
 
 	# Parse JSON response
 	rbio := bufio->sopen(result);
@@ -1602,4 +1623,103 @@ apicall(snap: ref Snap)
 		return;
 	}
 	apich <-= ref ApiResult(connx, snap.mode, "", "", "", "unexpected response format");
+}
+
+# Fallback HTTPS client via host #C/cmd -> curl when #T (TLS 1.3) is absent.
+curlhttps(method, url: string, body: array of byte): (string, string)
+{
+	if(sys->stat("/cmd/clone").t0 < 0)
+		sys->bind("#C", "/", Sys->MBEFORE);
+	cfd := sys->open("/cmd/clone", Sys->ORDWR);
+	if(cfd == nil)
+		return (nil, sprint("open /cmd/clone: %r"));
+	idbuf := array[32] of byte;
+	n := sys->read(cfd, idbuf, len idbuf);
+	if(n <= 0)
+		return (nil, "read /cmd/clone failed");
+	id := string idbuf[0:n];
+	while(len id > 0 && (id[len id - 1] == '\n' || id[len id - 1] == ' '))
+		id = id[:len id - 1];
+	dir := "/cmd/" + id;
+
+	sys->fprint(cfd, "killonclose");
+	args: list of string;
+	if(method == "POST")
+		args = "/usr/bin/curl" :: "-fsS" :: "--max-time" :: "45" ::
+			"-X" :: "POST" ::
+			"-H" :: ("Authorization: Bearer " + apikey) ::
+			"-H" :: "Content-Type: application/json" ::
+			"--data-binary" :: "@-" :: url :: nil;
+	else
+		args = "/usr/bin/curl" :: "-fsS" :: "--max-time" :: "20" ::
+			"-H" :: ("Authorization: Bearer " + apikey) ::
+			"-H" :: "Accept: application/json" :: url :: nil;
+
+	if(sys->fprint(cfd, "exec %s", str->quoted(args)) < 0)
+		return (nil, sprint("exec curl: %r"));
+
+	tocmd := sys->open(dir + "/data", Sys->OWRITE);
+	fromcmd := sys->open(dir + "/data", Sys->OREAD);
+	errcmd := sys->open(dir + "/stderr", Sys->OREAD);
+	if(tocmd == nil || fromcmd == nil)
+		return (nil, "open curl data failed");
+
+	errch := chan of string;
+	if(errcmd != nil)
+		spawn curldrain(errcmd, errch);
+	else
+		errch = nil;
+
+	if(body != nil && len body > 0){
+		off := 0;
+		while(off < len body){
+			chunk := len body - off;
+			if(chunk > 16384)
+				chunk = 16384;
+			nw := sys->write(tocmd, body[off:off+chunk], chunk);
+			if(nw <= 0)
+				break;
+			off += nw;
+		}
+	}
+	tocmd = nil;
+
+	cap := 65536;
+	out := array[cap] of byte;
+	total := 0;
+	rbuf := array[8192] of byte;
+	for(;;){
+		nr := sys->read(fromcmd, rbuf, len rbuf);
+		if(nr <= 0)
+			break;
+		if(total + nr > cap){
+			while(total + nr > cap)
+				cap *= 2;
+			nb := array[cap] of byte;
+			nb[0:] = out[0:total];
+			out = nb;
+		}
+		out[total:] = rbuf[0:nr];
+		total += nr;
+	}
+
+	cerr := "";
+	if(errch != nil)
+		cerr = <-errch;
+	if(total == 0 && cerr != "")
+		return (nil, cerr);
+	return (string out[0:total], nil);
+}
+
+curldrain(fd: ref Sys->FD, ch: chan of string)
+{
+	s := "";
+	buf := array[512] of byte;
+	for(;;){
+		n := sys->read(fd, buf, len buf);
+		if(n <= 0)
+			break;
+		s += string buf[0:n];
+	}
+	ch <-= s;
 }
