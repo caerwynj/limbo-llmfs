@@ -420,7 +420,7 @@ dirgen(p: big, name: string, c: ref LlmConn): (ref Sys->Dir, string)
 	Qtoolchoice =>
 		return (mkdir(Sys->Qid(p, 0, Sys->QTFILE), "tool_choice", big 0, 8r666), nil);
 	Qmessages =>
-		return (mkdir(Sys->Qid(p, 0, Sys->QTDIR), "messages", big 0, 8r755), nil);
+		return (mkdir(Sys->Qid(p, 0, Sys->QTDIR), "messages", big 0, 8r777), nil);
 	Qmsgclone =>
 		return (mkdir(Sys->Qid(p, 0, Sys->QTFILE), "clone", big 0, 8r666), nil);
 	Qmsg =>
@@ -906,11 +906,16 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int,
 				}
 			}
 		Remove =>
-			(c, qpath, rerr) := srv.canremove(m);
+			(c, nil, rerr) := srv.canremove(m);
 			if(c == nil) {
+				# 9P2000/Styx Tremove always clunks the fid, even on error
+				if((fc := srv.getfid(m.fid)) != nil)
+					srv.delfid(fc);
 				srv.reply(ref Rmsg.Error(m.tag, rerr));
 				break;
 			}
+			qpath := c.path;
+			srv.delfid(c);
 			tt := TYPE(qpath);
 			if(tt != Qmsg) {
 				srv.reply(ref Rmsg.Error(m.tag, Eperm));
@@ -927,7 +932,6 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int,
 				break;
 			}
 			conn.messages[ti] = nil;
-			srv.delfid(c);
 			srv.reply(ref Rmsg.Remove(m.tag));
 		Flush =>
 			newp: list of ref PendingRead;
